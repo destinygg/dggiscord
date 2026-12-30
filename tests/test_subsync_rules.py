@@ -3,32 +3,38 @@ from types import SimpleNamespace
 
 from subsync.rules import (
     can_modify_member,
+    flair_for_key,
     flair_needs_resync,
     index_members,
+    keys_with_flairs,
     parse_flair_color,
+    role_keys,
     roles_to_add,
     roles_to_remove,
     stale_flairs,
+    subscription_keys,
     target_nick,
-    valid_flair_names,
+    valid_role_keys,
 )
 
-# role IDs for the flairs a guild syncs
+# role IDs for the flairs and subscriptions a guild syncs
 SUB_ROLE = 101
 TIER4_ROLE = 102
 MOD_ROLE = 103
+TWITCH_ROLE = 104
 UNSYNCED_ROLE = 999
 
-FLAIRMAP = {SUB_ROLE: "flair13", TIER4_ROLE: "flair8", MOD_ROLE: "moderator"}
-ROLEMAP = {flair: role for role, flair in FLAIRMAP.items()}
+FLAIRMAP = {SUB_ROLE: "subscriber-tier-1", TIER4_ROLE: "subscriber-tier-4", MOD_ROLE: "moderator", TWITCH_ROLE: "twitch-subscriber"}
+ROLEMAP = {key: role for role, key in FLAIRMAP.items()}
 
 
-def flair(name, label=None, color="#EE1F1F"):
-    return {"name": name, "label": label or name.capitalize(), "color": color}
+def flair(name, label=None, color="#EE1F1F", tiers=(), twitch=False):
+    return {"name": name, "label": label or name.capitalize(), "color": color, "subscriberTiers": list(tiers), "twitchSubscriber": twitch}
 
 
-def profile(*features, nick="Cake", username="Cake"):
-    return {"nick": nick, "username": username, "features": list(features)}
+def profile(*features, tier=None, twitch=False, nick="Cake", username="Cake"):
+    dgg_sub = None if tier is None else {"tier": tier, "type": f"1-MONTH-SUB{tier}"}
+    return {"nick": nick, "username": username, "features": list(features), "dggSub": dgg_sub, "twitchSub": twitch}
 
 
 def api_member(auth_id, status="Active", dgg_sub=None, **overrides):
@@ -48,6 +54,9 @@ class FlairColorTest(unittest.TestCase):
     def test_empty_color_is_black(self):
         self.assertEqual(parse_flair_color(""), 0x000000)
 
+    def test_null_color_is_black(self):
+        self.assertEqual(parse_flair_color(None), 0x000000)
+
 
 class FlairResyncTest(unittest.TestCase):
     def test_matching_role_is_left_alone(self):
@@ -60,43 +69,122 @@ class FlairResyncTest(unittest.TestCase):
     def test_recolored_role_is_resynced(self):
         self.assertTrue(flair_needs_resync("Admin", "#000000", flair("admin", "Admin", "#EE1F1F")))
 
+    def test_a_flair_without_a_color_is_black(self):
+        self.assertFalse(flair_needs_resync("Admin", "#000000", flair("admin", "Admin", None)))
+        self.assertTrue(flair_needs_resync("Admin", "#ee1f1f", flair("admin", "Admin", None)))
+
+
+class RoleKeysTest(unittest.TestCase):
+    def test_flair_names_and_subscription_keys_are_kept(self):
+        self.assertEqual(role_keys(["flair12", "subscriber-tier-1", "twitch-subscriber"]), {"flair12", "subscriber-tier-1", "twitch-subscriber"})
+
+    def test_legacy_subscription_flairs_become_their_subscription(self):
+        self.assertEqual(
+            role_keys(["flair12", "flair8", "flair3", "flair1", "flair13", "flair42", "flair9"]),
+            {"flair12", "subscriber-tier-4", "subscriber-tier-3", "subscriber-tier-2", "subscriber-tier-1", "subscriber-tier-5", "twitch-subscriber"},
+        )
+
+
+class FlairForKeyTest(unittest.TestCase):
+    API = [flair("flair12"), flair("flair99", tiers=[1, 2]), flair("flair13"), flair("flair77", twitch=True)]
+
+    def test_a_tier_looks_like_the_flair_it_gives(self):
+        self.assertEqual(flair_for_key(self.API, "subscriber-tier-2")["name"], "flair99")
+
+    def test_twitch_looks_like_the_flair_it_gives(self):
+        self.assertEqual(flair_for_key(self.API, "twitch-subscriber")["name"], "flair77")
+
+    def test_a_flair_name_is_that_flair(self):
+        self.assertEqual(flair_for_key(self.API, "flair12")["name"], "flair12")
+
+    def test_a_tier_that_gives_no_flair(self):
+        self.assertIsNone(flair_for_key(self.API, "subscriber-tier-3"))
+
+    def test_a_flair_missing_from_the_api(self):
+        self.assertIsNone(flair_for_key(self.API, "retired"))
+
+    def test_flairs_json_without_subscription_fields(self):
+        self.assertIsNone(flair_for_key([{"name": "flair13", "label": "T1", "color": ""}], "subscriber-tier-1"))
+        self.assertIsNone(flair_for_key([{"name": "flair9", "label": "Twitch", "color": ""}], "twitch-subscriber"))
+
+
+class KeysWithFlairsTest(unittest.TestCase):
+    def test_in_the_apis_order_leaving_out_keys_without_a_flair(self):
+        api = [flair("flair42", tiers=[4, 5]), flair("flair12"), flair("flair13", tiers=[1])]
+        keys = {"subscriber-tier-1", "subscriber-tier-3", "subscriber-tier-4", "subscriber-tier-5", "flair12"}
+        self.assertEqual(
+            [(key, f["name"]) for key, f in keys_with_flairs(api, keys)],
+            [("subscriber-tier-4", "flair42"), ("subscriber-tier-5", "flair42"), ("flair12", "flair12"), ("subscriber-tier-1", "flair13")],
+        )
+
 
 class StaleFlairsTest(unittest.TestCase):
-    def test_valid_flairs_must_be_in_api_and_config(self):
-        api = [flair("flair13"), flair("flair8"), flair("admin")]
-        self.assertEqual(valid_flair_names(api, ["flair13", "flair8", "retired"]), {"flair13", "flair8"})
+    def test_flairs_must_be_in_api_and_config(self):
+        api = [flair("flair12"), flair("flair5"), flair("admin")]
+        self.assertEqual(valid_role_keys(api, {"flair12", "flair5", "retired"}), {"flair12", "flair5"})
 
-    def test_picks_mappings_for_invalid_flairs(self):
-        rows = [(SUB_ROLE, "flair13"), (TIER4_ROLE, "retired"), (MOD_ROLE, "moderator")]
-        self.assertEqual(stale_flairs(rows, {"flair13", "moderator"}), [(TIER4_ROLE, "retired")])
+    def test_subscriptions_in_config_stay_valid_without_a_flair(self):
+        self.assertEqual(valid_role_keys([flair("flair12")], {"subscriber-tier-1", "twitch-subscriber"}), {"subscriber-tier-1", "twitch-subscriber"})
+
+    def test_picks_mappings_for_invalid_keys(self):
+        rows = [(SUB_ROLE, "subscriber-tier-1"), (TIER4_ROLE, "retired"), (MOD_ROLE, "moderator")]
+        self.assertEqual(stale_flairs(rows, {"subscriber-tier-1", "moderator"}), [(TIER4_ROLE, "retired")])
 
     def test_nothing_stale(self):
-        self.assertEqual(stale_flairs([(SUB_ROLE, "flair13")], {"flair13"}), [])
+        self.assertEqual(stale_flairs([(SUB_ROLE, "subscriber-tier-1")], {"subscriber-tier-1"}), [])
+
+
+class SubscriptionKeysTest(unittest.TestCase):
+    def test_not_subscribed(self):
+        self.assertEqual(subscription_keys(profile()), [])
+
+    def test_dgg_tier(self):
+        self.assertEqual(subscription_keys(profile(tier=3)), ["subscriber-tier-3"])
+
+    def test_twitch_and_dgg(self):
+        self.assertEqual(subscription_keys(profile(tier=1, twitch=True)), ["subscriber-tier-1", "twitch-subscriber"])
+
+    def test_tier_as_a_string(self):
+        self.assertEqual(subscription_keys(profile(tier="4")), ["subscriber-tier-4"])
+
+    def test_profile_without_the_fields(self):
+        self.assertEqual(subscription_keys({"features": []}), [])
 
 
 class RolesToAddTest(unittest.TestCase):
-    def test_adds_roles_for_synced_features(self):
-        self.assertEqual(roles_to_add([], profile("flair13", "flair8"), ROLEMAP), [SUB_ROLE, TIER4_ROLE])
+    def test_adds_roles_for_synced_features_and_subscriptions(self):
+        self.assertEqual(roles_to_add([], profile("moderator", tier=4, twitch=True), ROLEMAP), [MOD_ROLE, TIER4_ROLE, TWITCH_ROLE])
 
     def test_skips_roles_the_member_has(self):
-        self.assertEqual(roles_to_add([SUB_ROLE], profile("flair13", "flair8"), ROLEMAP), [TIER4_ROLE])
+        self.assertEqual(roles_to_add([SUB_ROLE], profile("moderator", tier=1), ROLEMAP), [MOD_ROLE])
 
     def test_ignores_features_without_a_role(self):
-        self.assertEqual(roles_to_add([], profile("protected", "flair13"), ROLEMAP), [SUB_ROLE])
+        self.assertEqual(roles_to_add([], profile("protected", "moderator"), ROLEMAP), [MOD_ROLE])
 
     def test_repeated_feature_is_added_once(self):
-        self.assertEqual(roles_to_add([], profile("flair13", "flair13"), ROLEMAP), [SUB_ROLE])
+        self.assertEqual(roles_to_add([], profile("moderator", "moderator"), ROLEMAP), [MOD_ROLE])
+
+    def test_a_subscription_role_goes_by_the_subscription_not_the_flair(self):
+        # Tier 1 used to give flair13; whichever flair it gives now, the tier gets the role.
+        self.assertEqual(roles_to_add([], profile("flair13"), ROLEMAP), [])
+        self.assertEqual(roles_to_add([], profile("flair99", tier=1), ROLEMAP), [SUB_ROLE])
+
+    def test_a_tier_with_no_role(self):
+        self.assertEqual(roles_to_add([], profile(tier=5), ROLEMAP), [])
 
     def test_role_ids_stored_as_strings_still_match(self):
-        self.assertEqual(roles_to_add([SUB_ROLE], profile("flair13"), {"flair13": str(SUB_ROLE)}), [])
+        self.assertEqual(roles_to_add([SUB_ROLE], profile(tier=1), {"subscriber-tier-1": str(SUB_ROLE)}), [])
 
 
 class RolesToRemoveTest(unittest.TestCase):
-    def test_removes_roles_for_lost_features(self):
-        self.assertEqual(roles_to_remove([SUB_ROLE, TIER4_ROLE], profile("flair13"), FLAIRMAP), {TIER4_ROLE})
+    def test_removes_roles_for_lost_features_and_subscriptions(self):
+        self.assertEqual(roles_to_remove([SUB_ROLE, TIER4_ROLE, MOD_ROLE, TWITCH_ROLE], profile(tier=1), FLAIRMAP), {TIER4_ROLE, MOD_ROLE, TWITCH_ROLE})
 
-    def test_keeps_roles_for_current_features(self):
-        self.assertEqual(roles_to_remove([SUB_ROLE, MOD_ROLE], profile("flair13", "moderator"), FLAIRMAP), set())
+    def test_keeps_roles_for_current_features_and_subscriptions(self):
+        self.assertEqual(roles_to_remove([SUB_ROLE, MOD_ROLE, TWITCH_ROLE], profile("moderator", tier=1, twitch=True), FLAIRMAP), set())
+
+    def test_a_subscriber_whose_tier_now_gives_another_flair_keeps_the_role(self):
+        self.assertEqual(roles_to_remove([SUB_ROLE], profile("flair99", tier=1), FLAIRMAP), set())
 
     def test_unlinked_member_loses_every_synced_role(self):
         self.assertEqual(roles_to_remove([SUB_ROLE, MOD_ROLE, UNSYNCED_ROLE], None, FLAIRMAP), {SUB_ROLE, MOD_ROLE})

@@ -18,6 +18,19 @@ All commands are slash commands and only work in servers. `/hubchannel`, `/hubro
 
 > Note: A privileged user is the server owner, the bot owner, or a user with one of the following permissions: _Manage Roles_, _Manage Channels_, _Manage Server_, _Administrator_.
 
+## Flair and Subscription Roles
+
+With subscription sync on, the bot keeps a role for each entry in `dgg.flair.translate` and gives it to the members entitled to it. An entry is either a flair's name, such as `flair12`, given to members who have that flair, or one of these subscriptions:
+
+| Entry                                       | Given to members who                 |
+| ------------------------------------------- | ------------------------------------ |
+| `subscriber-tier-1` … `subscriber-tier-5`   | Subscribe on destiny.gg at that tier |
+| `twitch-subscriber`                         | Subscribe on Twitch                  |
+
+A role is named and colored after its flair: for a subscription, the flair the website gives for it, which admins choose under _Automatic Flairs_. When they choose another flair, the bot restyles the same role, and while a subscription gives no flair its role stays as it is. A flair's role is deleted when the flair is deleted on the website; any role is deleted when its entry is removed from `translate`.
+
+The flairs subscriptions gave before admins could choose them (`flair13`, `flair1`, `flair3`, `flair8`, `flair42`, `flair9`) still work in `translate`, as the subscription they stood for.
+
 ## Hub Channel Notifications
 
 Run `/hubchannel set` with a channel to make it the server's hub channel. The bot needs _View Channel_, _Send Messages_ and _Embed Links_ there. The bot posts there when the stream goes live and when a new video is uploaded. If another platform goes live (or one ends) during the same stream, the bot edits the go-live post to show where the stream is live instead of posting again. `/hubchannel unset` turns notifications off.

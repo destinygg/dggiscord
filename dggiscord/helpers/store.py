@@ -45,14 +45,14 @@ class Store:
         """, (guild_id, int(bool(sync_subscription)), int(bool(sync_username))))
         self.con.commit()
 
-    # --- flair to role mappings ---
+    # --- flair and subscription role mappings, keyed by flair name or subscription key ---
 
     def flair_mappings(self, guild_id):
-        """Return the guild's (role_id, flair_name) mappings."""
+        """Return the guild's (role_id, role_key) mappings."""
         return self.con.execute("SELECT discord_role, dgg_flair FROM flairmap WHERE discord_server=?", (guild_id,)).fetchall()
 
     def flair_role(self, guild_id, flair_name):
-        """Return the role ID mapped to a flair in the guild, or None."""
+        """Return the role ID mapped to a flair or subscription in the guild, or None."""
         row = self.con.execute("SELECT discord_role FROM flairmap WHERE discord_server=? AND dgg_flair=?", (guild_id, flair_name)).fetchone()
         return None if row is None else row[0]
 
