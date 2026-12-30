@@ -137,5 +137,37 @@ class HubSettingsTest(StoreTest):
         self.assertEqual(self.store.hub_channel(GUILD), 500)
 
 
+
+class SubscriptionRoleMigrationTest(unittest.TestCase):
+    def setUp(self):
+        fd, self.db_path = tempfile.mkstemp(suffix=".sqlite")
+        os.close(fd)
+        self.addCleanup(os.remove, self.db_path)
+        self.migrator = Migrator(self.db_path)
+        self.migrator.upgrade()
+
+    def keys(self):
+        con = sqlite3.connect(self.db_path)
+        rows = con.execute("SELECT discord_role, dgg_flair FROM flairmap ORDER BY discord_role").fetchall()
+        con.close()
+        return rows
+
+    def test_legacy_subscription_flairs_are_keyed_by_subscription_and_back(self):
+        self.migrator.downgrade("006")
+        con = sqlite3.connect(self.db_path)
+        con.executemany(
+            "INSERT INTO flairmap (discord_server, discord_role, dgg_flair, last_updated, last_refresh) VALUES (?,?,?,?,?)",
+            [(GUILD, 101, "flair13", NOW, NOW), (GUILD, 102, "flair9", NOW, NOW), (GUILD, 103, "flair12", NOW, NOW)],
+        )
+        con.commit()
+        con.close()
+
+        self.migrator.upgrade()
+        self.assertEqual(self.keys(), [(101, "subscriber-tier-1"), (102, "twitch-subscriber"), (103, "flair12")])
+
+        self.migrator.downgrade("006")
+        self.assertEqual(self.keys(), [(101, "flair13"), (102, "flair9"), (103, "flair12")])
+
+
 if __name__ == "__main__":
     unittest.main()

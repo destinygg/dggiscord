@@ -17,8 +17,8 @@ LINKS = {
 }
 
 
-def profile(nick="Cake", features=(), subscription=None):
-    return {"nick": nick, "username": nick, "features": list(features), "subscription": subscription}
+def profile(nick="Cake", features=(), subscription=None, dggSub=None, twitchSub=False):
+    return {"nick": nick, "username": nick, "features": list(features), "subscription": subscription, "dggSub": dggSub, "twitchSub": twitchSub}
 
 
 class CommandTest(unittest.IsolatedAsyncioTestCase):
@@ -78,11 +78,11 @@ class SyncCommandTest(CommandTest):
 
     async def test_dgg_subscription_gets_roles(self):
         sub_role = self.guild.add_role("Tier 1")
-        self.store.add_flair_role(self.guild.id, sub_role.id, "flair13", NOW)
+        self.store.add_flair_role(self.guild.id, sub_role.id, "subscriber-tier-1", NOW)
         self.store.set_sync_settings(self.guild.id, sync_subscription=True)
         self.api.profiles[self.author.id] = profile(features=["flair13"], subscription={
             "source": "destiny.gg", "tier": "1", "end": "2026-11-04T18:00:00+0000",
-        })
+        }, dggSub={"tier": 1}, twitchSub=False)
         reply = await self.sync()
         self.assertIn("tier 1 subscription", reply)
         self.assertEqual(self.author.role_ids(), {sub_role.id})

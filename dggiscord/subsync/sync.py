@@ -33,8 +33,17 @@ logger.info("loading...")
         type: "1-MONTH-SUB4",
         start: "2018-04-27T22:20:16+0000",
         end: "2019-08-28T22:20:16+0000"
-    }
+    },
+    dggSub: {
+        tier: 4,
+        type: "1-MONTH-SUB4",
+        startDate: "2018-04-27 22:20:16",
+        endDate: "2019-08-28 22:20:16"
+    },
+    twitchSub: false
 }
+
+Sub roles go by dggSub and twitchSub, which /api/users-with-auth has too.
 """
 
 # remove a role, requies: role(ID), Discord.Member
@@ -126,7 +135,7 @@ class MemberSync:
         self.store = store
         self.api = api
 
-    # build a map of the server flair -> role mappings, requires: Discord.Guild
+    # build a map of the server's role ID -> role key (a flair name or a subscription key), requires: Discord.Guild
     # Uses guild.get_role (disnake in-memory cache, no HTTP). Skips rows whose role isn't
     # in the cache, but does NOT delete those rows: the cache can be transiently empty
     # after a gateway disconnect or while a guild is unavailable, and silently deleting
@@ -142,7 +151,7 @@ class MemberSync:
 
         return flairmap
 
-    # build a map of the role ID -> provider flair, requires: Discord.Guild
+    # build a map of the role key -> role ID, requires: Discord.Guild
     def role_map(self, server):
         fmap = self.flair_map(server)
         rmap = {value: key for key, value in fmap.items()}

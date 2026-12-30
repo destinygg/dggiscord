@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 
 import disnake
 
-from subsync.rules import parse_flair_color, flair_needs_resync, valid_flair_names, stale_flairs
+from subsync.rules import parse_flair_color, flair_needs_resync, role_keys, keys_with_flairs, valid_role_keys, stale_flairs
 
 logger = logging.getLogger(__name__)
 logger.info("loading...")
@@ -29,19 +29,22 @@ logger.info("loading...")
 
 
 class FlairTranslator:
-    """Keeps a Discord role for each translated DGG flair, matching the flairs API."""
+    """
+    Keeps a Discord role for each translated DGG flair and subscription, named
+    and colored like its flair in the flairs API.
+    """
 
     def __init__(self, store, api, translate, resync_properties):
         """
         Args:
             store: helpers.store.Store
             api: helpers.http.DggApi
-            translate: names of the flairs to create roles for
-            resync_properties: revert edits to a flair role's name and color
+            translate: the flair names and subscription keys to create roles for
+            resync_properties: revert edits to a role's name and color
         """
         self.store = store
         self.api = api
-        self.translate = set(translate)
+        self.translate = role_keys(translate)
         self.resync_properties = resync_properties
 
     # get the json from dgg, and map the flair roles to a name and server ID, requires: Discord.Guild object
@@ -52,23 +55,22 @@ class FlairTranslator:
             logger.error("flairs_to_roles() unable to create the map after failing to get {} via API call.".format(self.api.flair_endpoint))
             return None
 
-        # Build a set of valid flair names from the API that we want to translate
-        valid_flairs = valid_flair_names(flair_json, self.translate)
+        # the keys whose roles should exist, whether or not they have a flair right now
+        valid_keys = valid_role_keys(flair_json, self.translate)
 
-        # if the flair is one we want to translate to discord set in config.json
-        for flair in flair_json:
-            if flair['name'] in self.translate:
-                # see if we have the flair and need to update, or need to create it
-                if self.store.flair_role(guild.id, flair['name']) is None:
-                    await self.create_new_flair_to_role(guild, flair)
-                else:
-                    await self.refresh_flair_to_role(guild, flair)
+        # a subscription that gives no flair right now keeps its role as it is
+        for key, flair in keys_with_flairs(flair_json, self.translate):
+            # see if we have the role and need to update, or need to create it
+            if self.store.flair_role(guild.id, key) is None:
+                await self.create_new_flair_to_role(guild, key, flair)
+            else:
+                await self.refresh_flair_to_role(guild, key, flair)
 
-        # Clean up stale flairs that are no longer in the API or no longer in the translate config
-        await self.cleanup_stale_flairs(guild, valid_flairs)
+        # Clean up roles whose flair is gone from the API or whose key is gone from the translate config
+        await self.cleanup_stale_flairs(guild, valid_keys)
 
     # make new roles - https://discordpy.readthedocs.io/en/latest/api.html?highlight=discord%20guild#discord.Guild.create_role
-    async def create_new_flair_to_role(self, guild, flair):
+    async def create_new_flair_to_role(self, guild, key, flair):
         color = disnake.Color(parse_flair_color(flair['color']))
 
         # make the role
@@ -77,12 +79,12 @@ class FlairTranslator:
         # what time is it, right now (in UTC)
         now = datetime.now(timezone.utc).isoformat()
 
-        self.store.add_flair_role(guild.id, newrole.id, flair['name'], now)
+        self.store.add_flair_role(guild.id, newrole.id, key, now)
 
-        logger.info("create_new_flair_to_role() flair {0[name]} created as ID {1.id} on Discord {2.id}".format(flair, guild, newrole))
+        logger.info("create_new_flair_to_role() {0} created as ID {1.id} on Discord {2.id}".format(key, newrole, guild))
 
-    async def refresh_flair_to_role(self, guild, flair):
-        role_id = self.store.flair_role(guild.id, flair['name'])
+    async def refresh_flair_to_role(self, guild, key, flair):
+        role_id = self.store.flair_role(guild.id, key)
 
         # what time is it, right now (in UTC)
         now = datetime.now(timezone.utc).isoformat()
@@ -97,14 +99,14 @@ class FlairTranslator:
                 api_roles = await guild.fetch_roles()
                 role = next((r for r in api_roles if r.id == role_id), None)
             except Exception as e:
-                logger.warning("refresh_flair_to_role() fetch_roles failed for guild {0.id}: {1}; skipping this pass for flair {2}".format(guild, e, flair['name']))
+                logger.warning("refresh_flair_to_role() fetch_roles failed for guild {0.id}: {1}; skipping this pass for {2}".format(guild, e, key))
                 return
 
         if role is None:
             # if the role disappeared, just delete the record and re-add
-            logger.warning("refresh_flair_to_role() flair {0} is supposed to be in DB as ID {1} but does not exist. Removing DB entry and re-adding".format(flair['name'], role_id))
+            logger.warning("refresh_flair_to_role() {0} is supposed to be in DB as ID {1} but does not exist. Removing DB entry and re-adding".format(key, role_id))
             self.store.delete_flair_role(role_id)
-            await self.create_new_flair_to_role(guild, flair)
+            await self.create_new_flair_to_role(guild, key, flair)
         else:
             updated = False
 
@@ -113,32 +115,32 @@ class FlairTranslator:
                 logger.info("refresh_flair_to_role() property refresh enabled, attempting sync")
 
                 if flair_needs_resync(role.name, str(role.color), flair):
-                    logger.warning("refresh_flair_to_role() flair {0} has been edited, reverting changes to reflect API truth".format(flair['name']))
+                    logger.warning("refresh_flair_to_role() {0} has been edited or its flair changed, syncing it to flair {1}".format(key, flair['name']))
 
                     color = disnake.Color(parse_flair_color(flair['color']))
 
                     await role.edit(name=flair['label'], color=color, hoist=True)
                     updated = True
                 else:
-                    logger.info("refresh_flair_to_role() flair {0} with ID {1} is ok, no changes required".format(flair['name'], role_id))
+                    logger.info("refresh_flair_to_role() {0} with ID {1} is ok, no changes required".format(key, role_id))
             else:
                 logger.info("refresh_flair_to_role() property refresh disabled, skipping sync")
 
             logger.info("refresh_flair_to_role() refresh completed")
             self.store.mark_flair_refreshed(role_id, now, updated)
 
-    # remove stale flair mappings from the database when the flair no longer exists in DGG or config
-    async def cleanup_stale_flairs(self, guild, valid_flairs):
-        """Remove flair mappings from database for flairs that no longer exist in DGG API or translate config.
+    # remove stale role mappings from the database when the flair no longer exists in DGG or the key in config
+    async def cleanup_stale_flairs(self, guild, valid_keys):
+        """Delete the roles, and their mappings, of keys that are no longer valid.
 
         Args:
             guild: Discord.Guild object
-            valid_flairs: Set of flair names that are currently valid (exist in API and config)
+            valid_keys: the role keys that are currently valid, from valid_role_keys()
         """
         # Get all flairs currently in the database for this guild
-        stale_entries = stale_flairs(self.store.flair_mappings(guild.id), valid_flairs)
+        stale_entries = stale_flairs(self.store.flair_mappings(guild.id), valid_keys)
         for _, flair_name in stale_entries:
-            logger.warning(f"cleanup_stale_flairs() flair '{flair_name}' no longer exists in DGG API or translate config, marking for cleanup")
+            logger.warning(f"cleanup_stale_flairs() '{flair_name}' no longer exists in DGG API or translate config, marking for cleanup")
 
         if not stale_entries:
             logger.debug("cleanup_stale_flairs() no stale flairs found")
@@ -152,13 +154,13 @@ class FlairTranslator:
             role = guild.get_role(role_id)
             if role is not None:
                 try:
-                    await role.delete(reason=f"Flair '{flair_name}' no longer exists in DGG")
-                    logger.info(f"cleanup_stale_flairs() deleted Discord role '{role.name}' (ID: {role_id}) for stale flair '{flair_name}'")
+                    await role.delete(reason=f"'{flair_name}' is no longer a DGG flair or no longer synced")
+                    logger.info(f"cleanup_stale_flairs() deleted Discord role '{role.name}' (ID: {role_id}) for stale '{flair_name}'")
                 except Exception as e:
                     logger.error(f"cleanup_stale_flairs() failed to delete Discord role {role_id}: {e}; leaving DB row intact for retry")
                     continue
 
             self.store.delete_flair_role(role_id)
-            logger.info(f"cleanup_stale_flairs() removed database entry for flair '{flair_name}' (role ID: {role_id})")
+            logger.info(f"cleanup_stale_flairs() removed database entry for '{flair_name}' (role ID: {role_id})")
 
-        logger.info(f"cleanup_stale_flairs() cleaned up {len(stale_entries)} stale flair(s)")
+        logger.info(f"cleanup_stale_flairs() cleaned up {len(stale_entries)} stale role(s)")
